@@ -1,0 +1,44 @@
+# Build and publish outputs
+[Bb]in/
+[Oo]bj/
+artifacts/
+TestResults/
+BenchmarkDotNet.Artifacts/
+*.nupkg
+*.snupkg
+
+# IDE and user-specific files
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.rsuser
+*.userosscache
+*.sln.docstates
+
+# Test and coverage outputs
+coverage/
+coverage.*
+*.coverage
+*.coveragexml
+*.trx
+
+# Local runtime data and logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Local secrets and signing material
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+
+# Operating-system files
+.DS_Store
+Thumbs.db
+Desktop.ini

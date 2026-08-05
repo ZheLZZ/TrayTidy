@@ -10,17 +10,43 @@ public sealed class SingleInstanceTests
         var suffix = Guid.NewGuid().ToString("N");
         var mutexName = $"Local\\TrayTidy.Tests.{suffix}";
         var pipeName = $"TrayTidy.Tests.Activate.{suffix}";
-        await using var first = new SingleInstanceService(mutexName, pipeName);
-        await using var second = new SingleInstanceService(mutexName, pipeName);
-        Assert.True(first.TryAcquire());
-        Assert.False(await Task.Run(second.TryAcquire));
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var activated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        first.ActivationRequested += (_, _) => activated.TrySetResult();
-        var listener = first.RunListenerAsync(cancellation.Token);
-        await Task.Delay(50, cancellation.Token); await second.NotifyExistingAsync(cancellation.Token);
-        await activated.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellation.Token);
-        cancellation.Cancel(); await listener;
+        using var ownerReady = new ManualResetEventSlim();
+        using var releaseOwner = new ManualResetEventSlim();
+        var ownerThread = new Thread(() =>
+        {
+            using var mutex = new Mutex(false, mutexName);
+            mutex.WaitOne();
+            ownerReady.Set();
+            releaseOwner.Wait();
+            mutex.ReleaseMutex();
+        })
+        {
+            IsBackground = true,
+            Name = "TrayTidy test mutex owner"
+        };
+        ownerThread.Start();
+        Assert.True(ownerReady.Wait(TimeSpan.FromSeconds(5)));
+
+        try
+        {
+            await using var existing = new SingleInstanceService(mutexName, pipeName);
+            await using var second = new SingleInstanceService(mutexName, pipeName);
+            Assert.False(second.TryAcquire());
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var activated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            existing.ActivationRequested += (_, _) => activated.TrySetResult();
+            var listener = existing.RunListenerAsync(cancellation.Token);
+            await Task.Delay(50, cancellation.Token);
+            await second.NotifyExistingAsync(cancellation.Token);
+            await activated.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellation.Token);
+            cancellation.Cancel();
+            await listener;
+        }
+        finally
+        {
+            releaseOwner.Set();
+            Assert.True(ownerThread.Join(TimeSpan.FromSeconds(5)));
+        }
     }
 
     [Fact]

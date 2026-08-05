@@ -14,6 +14,10 @@ TrayTidy 是面向 Windows 11 x64 的本地后台应用整理工具。它常驻�
 
 ![TrayTidy 正在释放后台空间](docs/images/traytidy-cleanup-progress.jpg)
 
+## 下载
+
+请前往 [GitHub Releases](https://github.com/ZheLZZ/TrayTidy/releases) 下载 Windows x64 自包含版本。完整解压 ZIP 后运行 `TrayTidy.exe`，无需另外安装 .NET 运行时。
+
 ## 使用方式
 
 1. 点击系统托盘中的“后台整理”图标。

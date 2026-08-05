@@ -126,9 +126,105 @@ public sealed record AppSettings
     public bool StartWithWindows { get; init; }
     public bool AutoScanOnOpen { get; init; } = true;
     public int SamplingDurationSeconds { get; init; } = 2;
+    public AiAdvisorSettings AiAdvisor { get; init; } = AiAdvisorSettings.Default;
 
     public static AppSettings Default { get; } = new();
 }
+
+public sealed record AiAdvisorSettings
+{
+    public const int CurrentRequestPolicyVersion = 2;
+
+    public bool Enabled { get; init; }
+    public string EndpointUrl { get; init; } = string.Empty;
+    public string Model { get; init; } = string.Empty;
+    public bool AutoAnalyzeAfterScan { get; init; }
+    public bool AllowRemoteEndpoint { get; init; }
+    public int RequestTimeoutSeconds { get; init; } = 180;
+    public int CacheTtlDays { get; init; } = 14;
+    public int RequestPolicyVersion { get; init; }
+
+    public static AiAdvisorSettings Default { get; } = new()
+    {
+        RequestPolicyVersion = CurrentRequestPolicyVersion
+    };
+
+    public AiAdvisorSettings Normalize()
+    {
+        var usesLegacyRequestPolicy = RequestPolicyVersion < CurrentRequestPolicyVersion &&
+                                      RequestTimeoutSeconds is 30 or 90;
+        return this with
+        {
+            EndpointUrl = (EndpointUrl ?? string.Empty).Trim(),
+            Model = (Model ?? string.Empty).Trim(),
+            RequestTimeoutSeconds = usesLegacyRequestPolicy
+                ? 180
+                : Math.Clamp(RequestTimeoutSeconds, 5, 300),
+            CacheTtlDays = Math.Clamp(CacheTtlDays, 1, 90),
+            RequestPolicyVersion = CurrentRequestPolicyVersion
+        };
+    }
+}
+
+public sealed record AiApplicationDescriptor
+{
+    public required string RequestId { get; init; }
+    public required string DisplayName { get; init; }
+    public required string ExecutableFileName { get; init; }
+    public required IReadOnlyList<string> ProcessFileNames { get; init; }
+    public string? ProductName { get; init; }
+    public string? FileDescription { get; init; }
+    public string? CompanyName { get; init; }
+    public string? PackageFamilyName { get; init; }
+    public int ProcessCount { get; init; }
+    public required string MemoryBucket { get; init; }
+    public bool CpuActive { get; init; }
+    public bool IoActive { get; init; }
+    public bool HasVisibleWindow { get; init; }
+    public bool IsForeground { get; init; }
+    public bool HasModalWindow { get; init; }
+    public bool HasActiveChildProcess { get; init; }
+    public required string AgeBucket { get; init; }
+    public required string LocalRecommendationLevel { get; init; }
+    public int CloseCount { get; init; }
+    public int KeepCount { get; init; }
+}
+
+public sealed record AiApplicationRequest(string AppKey, AiApplicationDescriptor Descriptor);
+
+public sealed record AiApplicationInsight
+{
+    public required string AppKey { get; init; }
+    public required string IdentifiedName { get; init; }
+    public required string Description { get; init; }
+    public AiAdviceKind Advice { get; init; }
+    public required string AdviceText { get; init; }
+    public RecommendationConfidence Confidence { get; init; }
+    public IReadOnlyList<string> Cautions { get; init; } = [];
+    public DateTimeOffset GeneratedAtUtc { get; init; }
+    public bool FromCache { get; init; }
+    public required string ProviderFingerprint { get; init; }
+}
+
+public sealed record AiAdvisorResult(
+    IReadOnlyList<AiApplicationInsight> Insights,
+    AiAdvisorFailureKind FailureKind = AiAdvisorFailureKind.None,
+    int? HttpStatusCode = null);
+
+public sealed record AiInsightCacheEntry(
+    string CacheKey,
+    string AppKey,
+    string ProviderFingerprint,
+    AiApplicationInsight Insight,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset ExpiresAtUtc);
+
+public sealed record AiInsightUpdate(string AppKey, AiApplicationInsight Insight);
+
+public sealed record AiAnalysisSummary(
+    int CacheHitCount,
+    int RemoteResultCount,
+    AiAdvisorFailureKind FailureKind = AiAdvisorFailureKind.None);
 
 public sealed record CleanupHistoryEntry(
     long Id,

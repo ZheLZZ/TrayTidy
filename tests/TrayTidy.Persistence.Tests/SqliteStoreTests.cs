@@ -12,7 +12,7 @@ public sealed class SqliteStoreTests
         await using var fixture = await DatabaseFixture.CreateAsync();
         await fixture.Database.InitializeAsync(); await fixture.Database.InitializeAsync();
         await using var connection = fixture.Database.CreateConnection(); await connection.OpenAsync();
-        await using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM SchemaVersion WHERE Version=1;";
+        await using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM SchemaVersion WHERE Version=2;";
         Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
     }
 
@@ -113,6 +113,113 @@ public sealed class SqliteStoreTests
     }
 
     [Fact]
+    public async Task Old_settings_json_defaults_ai_to_disabled()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        await using (var connection = fixture.Database.CreateConnection())
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "INSERT OR REPLACE INTO Settings(Id,Json,UpdatedAtUtc) VALUES(1,$json,$at);";
+            command.Parameters.AddWithValue("$json", "{\"startWithWindows\":true,\"autoScanOnOpen\":false,\"samplingDurationSeconds\":2}");
+            command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var loaded = await ((ISettingsRepository)fixture.Store).GetAsync();
+
+        Assert.True(loaded.StartWithWindows);
+        Assert.False(loaded.AiAdvisor.Enabled);
+        Assert.False(loaded.AiAdvisor.AutoAnalyzeAfterScan);
+    }
+
+    [Fact]
+    public async Task Legacy_ai_request_limits_are_upgraded_when_loaded()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        await using (var connection = fixture.Database.CreateConnection())
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "INSERT OR REPLACE INTO Settings(Id,Json,UpdatedAtUtc) VALUES(1,$json,$at);";
+            command.Parameters.AddWithValue("$json",
+                "{\"aiAdvisor\":{\"requestTimeoutSeconds\":30,\"maxAppsPerBatch\":10}}");
+            command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var loaded = await ((ISettingsRepository)fixture.Store).GetAsync();
+
+        Assert.Equal(180, loaded.AiAdvisor.RequestTimeoutSeconds);
+        Assert.Equal(AiAdvisorSettings.CurrentRequestPolicyVersion, loaded.AiAdvisor.RequestPolicyVersion);
+    }
+
+    [Fact]
+    public async Task Settings_json_never_contains_api_key()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        await ((ISettingsRepository)fixture.Store).SaveAsync(AppSettings.Default with
+        {
+            AiAdvisor = new AiAdvisorSettings
+            {
+                Enabled = true,
+                EndpointUrl = "http://localhost:11434/v1/chat/completions",
+                Model = "local-model"
+            }
+        });
+        await using var connection = fixture.Database.CreateConnection();
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Json FROM Settings WHERE Id=1;";
+        var json = Assert.IsType<string>(await command.ExecuteScalarAsync());
+        Assert.DoesNotContain("apiKey", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("token", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Ai_insight_cache_round_trips_and_expires()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var repo = (IAiInsightCacheRepository)fixture.Store;
+        var now = DateTimeOffset.UtcNow;
+        var insight = Insight();
+        await repo.UpsertAsync(new AiInsightCacheEntry("current", "app", "provider", insight, now, now.AddDays(1)));
+        await repo.UpsertAsync(new AiInsightCacheEntry("expired", "app", "provider", insight, now.AddDays(-2), now.AddDays(-1)));
+
+        Assert.NotNull(await repo.GetAsync("current", now));
+        Assert.Null(await repo.GetAsync("expired", now));
+        await repo.DeleteExpiredAsync(now);
+
+        await using var connection = fixture.Database.CreateConnection();
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM AiInsightCache;";
+        Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task Ai_cache_can_be_cleared_and_does_not_store_credentials()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var repo = (IAiInsightCacheRepository)fixture.Store;
+        var now = DateTimeOffset.UtcNow;
+        var credentialMarker = Guid.NewGuid().ToString("N");
+        await repo.UpsertAsync(new AiInsightCacheEntry("cache-key", "app", "provider", Insight(), now, now.AddDays(1)));
+
+        await using (var connection = fixture.Database.CreateConnection())
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CacheKey || AppKey || ProviderFingerprint || InsightJson FROM AiInsightCache;";
+            var stored = Assert.IsType<string>(await command.ExecuteScalarAsync());
+            Assert.DoesNotContain(credentialMarker, stored, StringComparison.Ordinal);
+        }
+
+        await repo.ClearAsync();
+        Assert.Null(await repo.GetAsync("cache-key", now));
+    }
+
+    [Fact]
     public async Task Manual_group_replacement_is_transactional()
     {
         await using var fixture = await DatabaseFixture.CreateAsync(); var repo = (IManualGroupRepository)fixture.Store;
@@ -141,4 +248,17 @@ public sealed class SqliteStoreTests
             return ValueTask.CompletedTask;
         }
     }
+
+    private static AiApplicationInsight Insight() => new()
+    {
+        AppKey = "app",
+        IdentifiedName = "Sample",
+        Description = "示例用途。",
+        Advice = AiAdviceKind.Unknown,
+        AdviceText = "如果无法确认用途，建议继续保留。",
+        Confidence = RecommendationConfidence.Low,
+        Cautions = [],
+        GeneratedAtUtc = DateTimeOffset.UtcNow,
+        ProviderFingerprint = "provider"
+    };
 }

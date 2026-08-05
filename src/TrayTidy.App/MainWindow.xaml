@@ -197,6 +197,58 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="AiToggleButton" TargetType="ToggleButton">
+            <Setter Property="Padding" Value="13,8" />
+            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="Margin" Value="0,0,7,0" />
+            <Setter Property="Background" Value="White" />
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="#D9E1EA" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="ToggleBorder" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter VerticalAlignment="Center" />
+                                <Border x:Name="SwitchTrack" Grid.Column="1" Width="30" Height="17"
+                                        Margin="10,0,0,0" Background="#D5DCE5" CornerRadius="9">
+                                    <Ellipse x:Name="SwitchThumb" Width="13" Height="13" Margin="2"
+                                             HorizontalAlignment="Left" Fill="White" />
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="ToggleBorder" Property="Background" Value="#F2EFFF" />
+                                <Setter TargetName="ToggleBorder" Property="BorderBrush" Value="#8C7DE4" />
+                                <Setter TargetName="SwitchTrack" Property="Background" Value="#7161D1" />
+                                <Setter TargetName="SwitchThumb" Property="HorizontalAlignment" Value="Right" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ToggleBorder" Property="Opacity" Value="0.86" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ToggleBorder" Property="Opacity" Value="0.7" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="ToggleBorder" Property="Opacity" Value="0.42" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style TargetType="Button" BasedOn="{StaticResource BaseButton}" />
         <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource BaseButton}">
             <Setter Property="Background" Value="{StaticResource PrimaryBrush}" />
@@ -342,12 +394,28 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <TextBlock Text="{Binding DisplayName}" FontSize="12.5" FontWeight="SemiBold"
                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}" />
                         <TextBlock Grid.Row="1" Text="{Binding CompactDetailText}" Margin="0,2,0,0"
                                    FontSize="10" Foreground="{StaticResource MutedBrush}"
                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding CompactDetailText}" />
+                        <Border Grid.Row="2" Margin="0,4,0,0" Padding="7,4" CornerRadius="5"
+                                Background="#F3F1FF" BorderBrush="#DDD8FF" BorderThickness="1"
+                                Visibility="{Binding IsAiInsightVisible, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                ToolTip="仅作文字参考，不会改变勾选、评分或关闭行为">
+                            <StackPanel>
+                                <TextBlock FontSize="10" Foreground="#514A8D" TextWrapping="Wrap">
+                                    <Run Text="AI 补充：" FontWeight="SemiBold" />
+                                    <Run Text="{Binding AiInsightText, Mode=OneWay}" />
+                                </TextBlock>
+                                <TextBlock Text="{Binding AiAdviceText}" Margin="0,2,0,0"
+                                           FontSize="10" Foreground="#625C86" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding AiConfidenceText}" Margin="0,1,0,0"
+                                           FontSize="9.5" Foreground="#817AA8" />
+                            </StackPanel>
+                        </Border>
                     </Grid>
                     <Border Grid.Column="3" Style="{StaticResource StatusBadge}"
                             Margin="0,0,6,0" VerticalAlignment="Center">
@@ -428,13 +496,24 @@
                                        Margin="0,2,0,0" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
                         </StackPanel>
                     </StackPanel>
-                    <Button Grid.Column="1" Style="{StaticResource PrimaryButton}"
-                            Command="{Binding ScanCommand}" Padding="17,8">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="↻" FontSize="18" Margin="0,-2,7,0" />
-                            <TextBlock Text="重新扫描" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <ToggleButton x:Name="AiPanelToggle" Style="{StaticResource AiToggleButton}"
+                                IsChecked="{Binding IsAiPanelOpen, Mode=OneWay}"
+                                Command="{Binding ToggleAiPanelCommand}"
+                                ToolTip="{Binding AiPanelToggleToolTip}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="✦" Foreground="#6757C7" Margin="0,0,6,0" />
+                                <TextBlock Text="AI 说明" />
+                            </StackPanel>
+                        </ToggleButton>
+                        <Button Style="{StaticResource PrimaryButton}"
+                                Command="{Binding ScanCommand}" Padding="17,8">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="↻" FontSize="18" Margin="0,-2,7,0" />
+                                <TextBlock Text="重新扫描" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
 
                 <Grid Grid.Row="1" Margin="0,13,0,0">
@@ -706,9 +785,21 @@
                         <CheckBox Content="打开窗口时自动扫描" IsChecked="{Binding AutoScanOnOpen}" Margin="0,2" />
                         <CheckBox Content="随 Windows 登录启动（仅驻留托盘，不在后台持续扫描）"
                                   IsChecked="{Binding StartWithWindows}" Margin="0,2" />
-                        <Button Style="{StaticResource CompactButton}" Content="保存设置"
-                                Command="{Binding SaveSettingsCommand}"
-                                HorizontalAlignment="Left" Margin="-2,5,0,0" />
+                        <CheckBox Content="允许使用已配置的 AI 接口" IsChecked="{Binding AiEnabled}" Margin="0,5,0,2" />
+                        <CheckBox Content="AI 说明打开时，扫描后自动刷新（默认关闭）"
+                                  IsChecked="{Binding AiAutoAnalyzeAfterScan}" Margin="0,2" />
+                        <TextBlock Text="{Binding AiConfigurationStatus}" Margin="0,3,0,0"
+                                   Foreground="#625C86" FontSize="10.5" />
+                        <TextBlock Text="{Binding AiAnalysisStatus}" Margin="0,2,0,0"
+                                   Foreground="{StaticResource MutedBrush}" FontSize="10.5" />
+                        <StackPanel Orientation="Horizontal" Margin="-2,5,0,0">
+                            <Button Style="{StaticResource CompactButton}" Content="保存设置"
+                                    Command="{Binding SaveSettingsCommand}" />
+                            <Button Style="{StaticResource CompactButton}" Content="配置模型……"
+                                    Command="{Binding OpenAiSettingsCommand}" />
+                            <Button Style="{StaticResource CompactButton}" Content="清除 AI 缓存"
+                                    Command="{Binding ClearAiCacheCommand}" />
+                        </StackPanel>
                     </StackPanel>
                 </Expander>
             </StackPanel>

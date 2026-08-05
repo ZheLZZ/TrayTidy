@@ -9,7 +9,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>TrayTidy</AssemblyName>
     <RootNamespace>TrayTidy.App</RootNamespace>
-    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionPrefix>0.2.0</VersionPrefix>
     <VersionSuffix>beta</VersionSuffix>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\TrayTidy_AppIcon.ico</ApplicationIcon>
@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TrayTidy.Core\TrayTidy.Core.csproj" />
+    <ProjectReference Include="..\TrayTidy.Infrastructure.AI\TrayTidy.Infrastructure.AI.csproj" />
     <ProjectReference Include="..\TrayTidy.Infrastructure.Windows\TrayTidy.Infrastructure.Windows.csproj" />
     <ProjectReference Include="..\TrayTidy.Persistence\TrayTidy.Persistence.csproj" />
   </ItemGroup>

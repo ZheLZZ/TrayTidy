@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Serilog;
 using TrayTidy.Core;
+using TrayTidy.Infrastructure.AI;
 
 namespace TrayTidy.App.ViewModels;
 
@@ -18,6 +21,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly IStartupRegistrationService _startup;
     private readonly IApplicationIconProvider _icons;
     private readonly RecommendationOptions _recommendationOptions;
+    private readonly IAiAnalysisCoordinator _aiCoordinator;
+    private readonly IAiInsightCacheRepository _aiCache;
+    private readonly IAiSettingsDialogService _aiSettingsDialog;
+    private readonly EndpointValidator _endpointValidator;
     private readonly ExclusiveScanRunner _exclusiveScan = new();
     private readonly HashSet<string> _manuallyDeselected = new(StringComparer.OrdinalIgnoreCase);
     private string _scanStatus = "准备扫描";
@@ -34,6 +41,14 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private List<ApplicationItemViewModel> _remainingForForce = [];
     private string? _forceSessionId;
     private CancellationTokenSource? _operationNoticeLifetime;
+    private CancellationTokenSource? _aiAnalysisLifetime;
+    private AppSettings _appSettings = AppSettings.Default;
+    private int _scanGeneration;
+    private bool _isAiAnalyzing;
+    private bool _isAiPanelOpen;
+    private bool _aiEnabled;
+    private bool _aiAutoAnalyzeAfterScan;
+    private string _aiAnalysisStatus = "AI 说明默认关闭";
 
     public MainViewModel(
         IOnDemandScanService scanner,
@@ -46,7 +61,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         ISettingsRepository settingsRepository,
         IStartupRegistrationService startup,
         IApplicationIconProvider icons,
-        RecommendationOptions recommendationOptions)
+        RecommendationOptions recommendationOptions,
+        IAiAnalysisCoordinator aiCoordinator,
+        IAiInsightCacheRepository aiCache,
+        IAiSettingsDialogService aiSettingsDialog,
+        EndpointValidator endpointValidator)
     {
         _scanner = scanner;
         _termination = termination;
@@ -59,6 +78,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _startup = startup;
         _icons = icons;
         _recommendationOptions = recommendationOptions;
+        _aiCoordinator = aiCoordinator;
+        _aiCache = aiCache;
+        _aiSettingsDialog = aiSettingsDialog;
+        _endpointValidator = endpointValidator;
 
         ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsScanning);
         CloseSelectedCommand = new AsyncRelayCommand(CloseSelectedAsync,
@@ -76,6 +99,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         ShowAllCommand = new RelayCommand(() => SetFilter("全部"));
         ShowActiveCommand = new RelayCommand(() => SetFilter("正在活动"));
         SaveSettingsCommand = new AsyncRelayCommand(SaveSettingsAsync);
+        AnalyzeWithAiCommand = new AsyncRelayCommand(AnalyzeWithAiAsync, CanAnalyzeWithAi);
+        ToggleAiPanelCommand = new AsyncRelayCommand(ToggleAiPanelAsync, CanToggleAiPanel,
+            AsyncRelayCommandOptions.AllowConcurrentExecutions);
+        OpenAiSettingsCommand = new AsyncRelayCommand(OpenAiSettingsAsync);
+        ClearAiCacheCommand = new AsyncRelayCommand(ClearAiCacheAsync, () => !IsAiAnalyzing);
     }
 
     public ObservableCollection<ApplicationItemViewModel> Applications { get; } = [];
@@ -95,6 +123,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     public IRelayCommand ShowAllCommand { get; }
     public IRelayCommand ShowActiveCommand { get; }
     public IAsyncRelayCommand SaveSettingsCommand { get; }
+    public IAsyncRelayCommand AnalyzeWithAiCommand { get; }
+    public IAsyncRelayCommand ToggleAiPanelCommand { get; }
+    public IAsyncRelayCommand OpenAiSettingsCommand { get; }
+    public IAsyncRelayCommand ClearAiCacheCommand { get; }
 
     public string ScanStatus
     {
@@ -142,6 +174,78 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         set => SetProperty(ref _autoScanOnOpen, value);
     }
 
+    public bool AiEnabled
+    {
+        get => _aiEnabled;
+        set
+        {
+            if (SetProperty(ref _aiEnabled, value))
+            {
+                if (!value && IsAiPanelOpen)
+                {
+                    IsAiPanelOpen = false;
+                    CancelAiAnalysis();
+                }
+                OnPropertyChanged(nameof(AiConfigurationStatus));
+                AnalyzeWithAiCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool AiAutoAnalyzeAfterScan
+    {
+        get => _aiAutoAnalyzeAfterScan;
+        set => SetProperty(ref _aiAutoAnalyzeAfterScan, value);
+    }
+
+    public bool IsAiPanelOpen
+    {
+        get => _isAiPanelOpen;
+        private set
+        {
+            if (!SetProperty(ref _isAiPanelOpen, value)) return;
+            foreach (var item in Applications) item.SetAiPanelOpen(value);
+            OnPropertyChanged(nameof(AiPanelToggleToolTip));
+        }
+    }
+
+    public string AiPanelToggleToolTip => IsAiPanelOpen
+        ? "关闭并收起每个应用的 AI 说明"
+        : "打开并刷新应用用途说明，不会改变勾选或关闭行为";
+
+    public bool IsAiAnalyzing
+    {
+        get => _isAiAnalyzing;
+        private set
+        {
+            if (SetProperty(ref _isAiAnalyzing, value))
+            {
+                AnalyzeWithAiCommand.NotifyCanExecuteChanged();
+                ClearAiCacheCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
+    public string AiAnalysisStatus
+    {
+        get => _aiAnalysisStatus;
+        private set => SetProperty(ref _aiAnalysisStatus, value);
+    }
+
+    public string AiConfigurationStatus
+    {
+        get
+        {
+            var settings = _appSettings.AiAdvisor ?? AiAdvisorSettings.Default;
+            if (!AiEnabled) return "AI 应用说明已关闭";
+            if (string.IsNullOrWhiteSpace(settings.EndpointUrl) || string.IsNullOrWhiteSpace(settings.Model))
+                return "尚未配置模型接口";
+            return Uri.TryCreate(settings.EndpointUrl, UriKind.Absolute, out var endpoint) && endpoint.IsLoopback
+                ? $"本地模型 · {settings.Model}"
+                : $"远程模型 · {settings.Model}";
+        }
+    }
+
     public bool IsOperationVisible
     {
         get => _isOperationVisible;
@@ -153,8 +257,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         get => _isOperationBusy;
         private set
         {
-            if (SetProperty(ref _isOperationBusy, value))
-                ForceRemainingCommand.NotifyCanExecuteChanged();
+            if (SetProperty(ref _isOperationBusy, value)) NotifyCommands();
         }
     }
 
@@ -163,8 +266,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         get => _canForceRemaining;
         private set
         {
-            if (SetProperty(ref _canForceRemaining, value))
-                ForceRemainingCommand.NotifyCanExecuteChanged();
+            if (SetProperty(ref _canForceRemaining, value)) NotifyCommands();
         }
     }
 
@@ -201,10 +303,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     public async Task InitializeAsync(bool startScan)
     {
-        var settings = await _settingsRepository.GetAsync();
-        StartWithWindows = settings.StartWithWindows;
-        AutoScanOnOpen = settings.AutoScanOnOpen;
+        _appSettings = await _settingsRepository.GetAsync();
+        ApplySettings(_appSettings);
         await _cleanup.DeleteOlderThanAsync(DateTimeOffset.UtcNow.AddDays(-30));
+        await _aiCache.DeleteExpiredAsync(DateTimeOffset.UtcNow);
         await LoadProtectionListAsync();
         if (startScan && AutoScanOnOpen) await ScanAsync();
     }
@@ -231,9 +333,12 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task ScanAsync()
     {
+        CancelAiAnalysis();
+        var generation = Interlocked.Increment(ref _scanGeneration);
         IsScanning = true;
         ScanStatus = "正在查找用户应用……";
         OnPropertyChanged(nameof(EmptyStateText));
+        ScanResult? completedResult = null;
         try
         {
             var progress = new Progress<ScanProgress>(value =>
@@ -244,6 +349,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             });
             var result = await _exclusiveScan.RunAsync(token => _scanner.ScanAsync(progress, token));
             ReplaceApplications(result.Applications);
+            completedResult = result;
             ScanStatus = $"扫描完成 · {result.CompletedAtUtc.ToLocalTime():HH:mm:ss}";
         }
         catch (OperationCanceledException)
@@ -258,6 +364,13 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         {
             IsScanning = false;
             OnPropertyChanged(nameof(EmptyStateText));
+        }
+
+        if (completedResult is not null && generation == _scanGeneration && AiEnabled && IsAiPanelOpen)
+        {
+            await LoadCachedAiInsightsAsync(completedResult.Applications, generation);
+            if (AiAutoAnalyzeAfterScan && generation == _scanGeneration)
+                _ = AnalyzeWithAiAsync(generation, isAutomatic: true);
         }
     }
 
@@ -274,6 +387,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             var item = new ApplicationItemViewModel(group, _icons, _recommendationOptions);
+            item.SetAiPanelOpen(IsAiPanelOpen);
             if (_manuallyDeselected.Contains(item.AppKey)) item.IsSelected = false;
             item.PropertyChanged += (_, args) =>
             {
@@ -359,6 +473,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     {
         if (selected.Count == 0) return;
 
+        CancelAiAnalysis();
         IsScanning = true;
         var sessionId = Guid.NewGuid().ToString("N");
         var stillRunning = new List<ApplicationItemViewModel>();
@@ -428,6 +543,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private async Task ForceRemainingAsync()
     {
         if (_remainingForForce.Count == 0 || _forceSessionId is null) return;
+        CancelAiAnalysis();
         var remaining = _remainingForForce.ToList();
         var sessionId = _forceSessionId;
         _remainingForForce = [];
@@ -582,15 +698,217 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task SaveSettingsAsync()
     {
-        var settings = new AppSettings
+        var aiSettings = (_appSettings.AiAdvisor ?? AiAdvisorSettings.Default) with
+        {
+            Enabled = AiEnabled,
+            AutoAnalyzeAfterScan = AiAutoAnalyzeAfterScan
+        };
+        var settings = _appSettings with
         {
             StartWithWindows = StartWithWindows,
             AutoScanOnOpen = AutoScanOnOpen,
-            SamplingDurationSeconds = 2
+            AiAdvisor = aiSettings.Normalize()
         };
+        if (settings.AiAdvisor.Enabled)
+        {
+            var validation = _endpointValidator.Validate(
+                settings.AiAdvisor.EndpointUrl, settings.AiAdvisor.AllowRemoteEndpoint);
+            if (!validation.IsValid || string.IsNullOrWhiteSpace(settings.AiAdvisor.Model))
+            {
+                ScanStatus = validation.IsValid ? "AI 设置未保存：请先配置模型" : $"AI 设置未保存：{validation.ErrorMessage}";
+                return;
+            }
+        }
         await _settingsRepository.SaveAsync(settings);
+        _appSettings = settings;
         _startup.SetRegistered(settings.StartWithWindows, Environment.ProcessPath!);
         ScanStatus = "设置已保存";
+        OnPropertyChanged(nameof(AiConfigurationStatus));
+    }
+
+    private bool CanAnalyzeWithAi() => !IsScanning && !IsOperationBusy && !CanForceRemaining &&
+        !IsAiAnalyzing && Applications.Count > 0;
+
+    private bool CanToggleAiPanel() => !IsScanning && !IsOperationBusy && !CanForceRemaining &&
+        Applications.Count > 0;
+
+    private async Task ToggleAiPanelAsync()
+    {
+        if (IsAiPanelOpen)
+        {
+            IsAiPanelOpen = false;
+            CancelAiAnalysis();
+            AiAnalysisStatus = "AI 说明已收起";
+            return;
+        }
+
+        IsAiPanelOpen = true;
+        await AnalyzeWithAiAsync(_scanGeneration, isAutomatic: false);
+    }
+
+    private Task AnalyzeWithAiAsync() => AnalyzeWithAiAsync(_scanGeneration, isAutomatic: false);
+
+    private async Task AnalyzeWithAiAsync(int generation, bool isAutomatic)
+    {
+        if (!isAutomatic) IsAiPanelOpen = true;
+        var aiSettings = CurrentAiSettings();
+        if (!IsAiConfigurationReady(aiSettings))
+        {
+            AiAnalysisStatus = "请先启用并配置模型接口";
+            if (isAutomatic) return;
+            await OpenAiSettingsAsync();
+            aiSettings = CurrentAiSettings();
+            if (!IsAiConfigurationReady(aiSettings))
+            {
+                IsAiPanelOpen = false;
+                return;
+            }
+        }
+
+        if (!IsAiPanelOpen) return;
+
+        CancelAiAnalysis();
+        var lifetime = new CancellationTokenSource();
+        _aiAnalysisLifetime = lifetime;
+        IsAiAnalyzing = true;
+        AiAnalysisStatus = "正在生成 AI 应用说明……";
+        var items = Applications.ToList();
+        var analysisStarted = Stopwatch.GetTimestamp();
+        Log.Information("AI analysis started; applications={ApplicationCount}, timeoutSeconds={TimeoutSeconds}, model={Model}",
+            items.Count, aiSettings.RequestTimeoutSeconds, aiSettings.Model);
+        foreach (var item in items) item.SetAiAnalyzing(true);
+        var groups = items.Select(item => item.Model).ToList();
+        var progress = new Progress<AiInsightUpdate>(update =>
+        {
+            if (generation != _scanGeneration || lifetime.IsCancellationRequested) return;
+            Applications.FirstOrDefault(item => item.AppKey.Equals(update.AppKey,
+                StringComparison.OrdinalIgnoreCase))?.ApplyAiInsight(update.Insight);
+        });
+        try
+        {
+            var summary = await _aiCoordinator.AnalyzeAsync(groups, aiSettings, progress, lifetime.Token);
+            if (generation != _scanGeneration || lifetime.IsCancellationRequested) return;
+            AiAnalysisStatus = summary.FailureKind == AiAdvisorFailureKind.None
+                ? $"AI 说明已更新 · 缓存 {summary.CacheHitCount} · 新生成 {summary.RemoteResultCount}"
+                : $"{DescribeAiFailure(summary.FailureKind)}，本地推荐不受影响";
+            var elapsed = Stopwatch.GetElapsedTime(analysisStarted);
+            if (summary.FailureKind == AiAdvisorFailureKind.None)
+                Log.Information("AI analysis completed; cacheHits={CacheHits}, remoteResults={RemoteResults}, elapsedMs={ElapsedMs}",
+                    summary.CacheHitCount, summary.RemoteResultCount, elapsed.TotalMilliseconds);
+            else
+                Log.Warning("AI analysis failed; failure={FailureKind}, elapsedMs={ElapsedMs}",
+                    summary.FailureKind, elapsed.TotalMilliseconds);
+            if (summary.FailureKind != AiAdvisorFailureKind.None)
+            {
+                foreach (var item in items.Where(item => item.AiInsight is null))
+                    item.ClearAiInsight(DescribeAiFailure(summary.FailureKind));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (generation == _scanGeneration && ReferenceEquals(_aiAnalysisLifetime, lifetime))
+                AiAnalysisStatus = "AI 分析已取消";
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "AI analysis raised an exception after {ElapsedMs} ms",
+                Stopwatch.GetElapsedTime(analysisStarted).TotalMilliseconds);
+            if (generation == _scanGeneration && ReferenceEquals(_aiAnalysisLifetime, lifetime))
+            {
+                AiAnalysisStatus = "AI 分析未完成，本地推荐不受影响";
+                foreach (var item in items.Where(item => item.AiInsight is null))
+                    item.ClearAiInsight("AI 说明暂未生成");
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_aiAnalysisLifetime, lifetime))
+            {
+                foreach (var item in items) item.SetAiAnalyzing(false);
+                _aiAnalysisLifetime = null;
+                IsAiAnalyzing = false;
+            }
+            lifetime.Dispose();
+        }
+    }
+
+    private static string DescribeAiFailure(AiAdvisorFailureKind failureKind) => failureKind switch
+    {
+        AiAdvisorFailureKind.Disabled => "AI 说明未启用",
+        AiAdvisorFailureKind.InvalidConfiguration => "配置无效，请填写完整的 Chat Completions 地址",
+        AiAdvisorFailureKind.Authentication => "认证失败，请检查 API Key",
+        AiAdvisorFailureKind.Timeout => "请求超时，请稍后重试",
+        AiAdvisorFailureKind.HttpError => "接口请求失败，请检查完整地址或服务状态",
+        AiAdvisorFailureKind.InvalidResponse => "返回格式不兼容，请重新测试连接",
+        AiAdvisorFailureKind.ResponseTooLarge => "接口返回内容过大，已停止处理",
+        _ => "AI 说明暂未生成"
+    };
+
+    private AiAdvisorSettings CurrentAiSettings() =>
+        ((_appSettings.AiAdvisor ?? AiAdvisorSettings.Default) with
+        {
+            Enabled = AiEnabled,
+            AutoAnalyzeAfterScan = AiAutoAnalyzeAfterScan
+        }).Normalize();
+
+    private bool IsAiConfigurationReady(AiAdvisorSettings settings)
+    {
+        if (!settings.Enabled || string.IsNullOrWhiteSpace(settings.Model)) return false;
+        return _endpointValidator.Validate(settings.EndpointUrl, settings.AllowRemoteEndpoint).IsValid;
+    }
+
+    private async Task LoadCachedAiInsightsAsync(IReadOnlyList<ApplicationGroup> groups, int generation)
+    {
+        try
+        {
+            var cached = await _aiCoordinator.LoadCachedAsync(groups,
+                (_appSettings.AiAdvisor ?? AiAdvisorSettings.Default) with { Enabled = AiEnabled });
+            if (generation != _scanGeneration) return;
+            foreach (var insight in cached)
+                Applications.FirstOrDefault(item => item.AppKey.Equals(insight.AppKey,
+                    StringComparison.OrdinalIgnoreCase))?.ApplyAiInsight(insight);
+            if (cached.Count > 0) AiAnalysisStatus = $"已加载 {cached.Count} 条 AI 缓存说明";
+        }
+        catch (Exception)
+        {
+            if (generation == _scanGeneration) AiAnalysisStatus = "AI 缓存暂不可用，本地推荐不受影响";
+        }
+    }
+
+    private async Task OpenAiSettingsAsync()
+    {
+        CancelAiAnalysis();
+        await _aiSettingsDialog.ShowAsync();
+        _appSettings = await _settingsRepository.GetAsync();
+        ApplySettings(_appSettings);
+    }
+
+    private async Task ClearAiCacheAsync()
+    {
+        CancelAiAnalysis();
+        await _aiCache.ClearAsync();
+        foreach (var item in Applications) item.ClearAiInsight();
+        AiAnalysisStatus = "AI 说明缓存已清除";
+    }
+
+    private void ApplySettings(AppSettings settings)
+    {
+        StartWithWindows = settings.StartWithWindows;
+        AutoScanOnOpen = settings.AutoScanOnOpen;
+        var aiSettings = settings.AiAdvisor ?? AiAdvisorSettings.Default;
+        AiEnabled = aiSettings.Enabled;
+        AiAutoAnalyzeAfterScan = aiSettings.AutoAnalyzeAfterScan;
+        AiAnalysisStatus = AiEnabled ? "AI 说明已启用" : "AI 说明默认关闭";
+        OnPropertyChanged(nameof(AiConfigurationStatus));
+    }
+
+    private void CancelAiAnalysis()
+    {
+        var lifetime = _aiAnalysisLifetime;
+        _aiAnalysisLifetime = null;
+        lifetime?.Cancel();
+        foreach (var item in Applications) item.SetAiAnalyzing(false);
+        IsAiAnalyzing = false;
     }
 
     private void NotifySummary()
@@ -613,12 +931,16 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         CloseSelectedCommand.NotifyCanExecuteChanged();
         CloseApplicationCommand.NotifyCanExecuteChanged();
         ForceRemainingCommand.NotifyCanExecuteChanged();
+        AnalyzeWithAiCommand.NotifyCanExecuteChanged();
+        ToggleAiPanelCommand.NotifyCanExecuteChanged();
+        ClearAiCacheCommand.NotifyCanExecuteChanged();
     }
 
     public async ValueTask DisposeAsync()
     {
         _operationNoticeLifetime?.Cancel();
         _operationNoticeLifetime?.Dispose();
+        CancelAiAnalysis();
         await _exclusiveScan.DisposeAsync();
     }
 }

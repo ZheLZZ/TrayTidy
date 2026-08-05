@@ -5,6 +5,8 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using TrayTidy.App;
+using TrayTidy.App.ViewModels;
+using TrayTidy.Core;
 
 namespace TrayTidy.Windows.IntegrationTests;
 
@@ -51,6 +53,67 @@ public sealed class CleanupAnimationTests
         Assert.Null(failure);
     }
 
+    [Fact]
+    public void MainWindow_ApplicationTemplate_LoadsReadOnlyAiBindings()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new MainWindow(null!);
+                var list = Assert.IsType<ListBox>(window.FindName("ApplicationList"));
+                list.ItemsSource = new[] { new ApplicationItemViewModel(CreateApplicationGroup(), new NullIcons()) };
+
+                var root = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
+                var size = new Size(720, 760);
+                root.Measure(size);
+                root.Arrange(new Rect(size));
+                root.UpdateLayout();
+
+                Assert.NotNull(list.ItemContainerGenerator.ContainerFromIndex(0));
+                var aiToggle = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(
+                    window.FindName("AiPanelToggle"));
+                Assert.False(aiToggle.IsChecked);
+                var capturePath = Environment.GetEnvironmentVariable("TRAYTIDY_MAIN_QA_FRAME");
+                if (!string.IsNullOrWhiteSpace(capturePath)) CaptureWindowFrame(root, capturePath);
+                window.Close();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "WPF application template check timed out.");
+        Assert.Null(failure);
+    }
+
+    private static ApplicationGroup CreateApplicationGroup() => new()
+    {
+        AppKey = "path:test-app",
+        DisplayName = "测试应用",
+        Processes = [],
+        RootProcesses = [],
+        ProcessCount = 1,
+        IsIdentityReliable = true,
+        IsSamplingComplete = true,
+        Rule = new AppRule
+        {
+            AppKey = "path:test-app",
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        },
+        Recommendation = new Recommendation(25, RecommendationLevel.Optional, false, ["测试"], [],
+            RecommendationConfidence.Medium)
+    };
+
+    private sealed class NullIcons : IApplicationIconProvider
+    {
+        public byte[]? TryGetIconPng(string? executablePath) => null;
+    }
+
     private static void CaptureCleanupFrame(MainWindow window, string outputPath)
     {
         var root = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
@@ -74,6 +137,17 @@ public sealed class CleanupAnimationTests
         root.Arrange(new Rect(size));
         root.UpdateLayout();
 
+        var bitmap = new RenderTargetBitmap(720, 760, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        using var stream = File.Create(outputPath);
+        encoder.Save(stream);
+    }
+
+    private static void CaptureWindowFrame(FrameworkElement root, string outputPath)
+    {
         var bitmap = new RenderTargetBitmap(720, 760, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(root);
         var encoder = new PngBitmapEncoder();

@@ -9,23 +9,13 @@ public sealed class ApplicationTerminationService : IApplicationTerminationServi
     private readonly IProcessSnapshotProvider _snapshots;
     private readonly IApplicationGrouper _grouper;
     private readonly ISystemProcessGuard _guard;
-    private readonly IProcessActivitySampler? _activitySampler;
-    private readonly RecommendationOptions _options;
 
     public ApplicationTerminationService(IProcessSnapshotProvider snapshots, IApplicationGrouper grouper,
         ISystemProcessGuard guard)
-        : this(snapshots, grouper, guard, null, new RecommendationOptions())
-    {
-    }
-
-    public ApplicationTerminationService(IProcessSnapshotProvider snapshots, IApplicationGrouper grouper,
-        ISystemProcessGuard guard, IProcessActivitySampler? activitySampler, RecommendationOptions options)
     {
         _snapshots = snapshots;
         _grouper = grouper;
         _guard = guard;
-        _activitySampler = activitySampler;
-        _options = options;
     }
 
     public async Task<TerminationResult> TerminateAsync(ApplicationGroup application, TerminationMode mode,
@@ -79,31 +69,10 @@ public sealed class ApplicationTerminationService : IApplicationTerminationServi
         var validation = ValidateAgainstSnapshots(original, snapshots);
         if (validation.Result is not null) return validation;
 
-        var stateResult = ValidateOperationalState(validation.Group!, includeSampledActivity: false);
-        if (stateResult is not null) return (null, stateResult);
-        if (_activitySampler is null) return validation;
-
-        var sampledGroups = await _activitySampler.SampleAsync(
-            [validation.Group!], TimeSpan.FromSeconds(1), cancellationToken: cancellationToken).ConfigureAwait(false);
-        var sampledSnapshots = sampledGroups.SelectMany(group => group.Processes).DistinctBy(process => process.Identity).ToList();
-        validation = ValidateAgainstSnapshots(original, sampledSnapshots);
-        if (validation.Result is not null) return validation;
-
-        var sampledCurrent = sampledGroups.FirstOrDefault(group =>
-            group.AppKey.Equals(original.AppKey, StringComparison.OrdinalIgnoreCase));
-        if (sampledCurrent is null)
-            return (null, new TerminationResult(TerminationResultCode.StateChanged,
-                "应用分组状态发生变化，已取消关闭。"));
-        validation = (validation.Group! with
-        {
-            CurrentCpuPercent = sampledCurrent.CurrentCpuPercent,
-            AverageCpuPercent = sampledCurrent.AverageCpuPercent,
-            IoBytesPerSecond = sampledCurrent.IoBytesPerSecond,
-            HasActiveChildProcess = sampledCurrent.HasActiveChildProcess,
-            IsSamplingComplete = sampledCurrent.IsSamplingComplete
-        }, null);
-
-        stateResult = ValidateOperationalState(validation.Group!, includeSampledActivity: true);
+        // Resource activity controls recommendations and default selection. Once the user explicitly
+        // asks for a graceful close, WM_CLOSE is still safe to send: the application can refuse or
+        // show its own save confirmation. Identity, protection, foreground and modal checks remain.
+        var stateResult = ValidateOperationalState(validation.Group!);
         return stateResult is null ? validation : (null, stateResult);
     }
 
@@ -133,7 +102,7 @@ public sealed class ApplicationTerminationService : IApplicationTerminationServi
         return (current, null);
     }
 
-    private TerminationResult? ValidateOperationalState(ApplicationGroup current, bool includeSampledActivity)
+    private static TerminationResult? ValidateOperationalState(ApplicationGroup current)
     {
         if (current.IsCurrentForeground)
             return new TerminationResult(TerminationResultCode.StateChanged,
@@ -141,14 +110,6 @@ public sealed class ApplicationTerminationService : IApplicationTerminationServi
         if (current.HasModalWindow)
             return new TerminationResult(TerminationResultCode.NeedsUserInteraction,
                 "应用可能正在等待用户确认，已取消关闭。");
-        if (!includeSampledActivity) return null;
-
-        var cpuThreshold = Math.Max(_options.MinimumCpuPercent,
-            _options.CpuActiveCoreFractionPercent / Math.Max(1, Environment.ProcessorCount));
-        if (current.HasActiveChildProcess || current.AverageCpuPercent >= cpuThreshold ||
-            current.IoBytesPerSecond >= _options.IoActiveBytesPerSecond)
-            return new TerminationResult(TerminationResultCode.StateChanged,
-                "检测到应用仍在执行 CPU 或 I/O 任务，已取消关闭。请稍后重试。");
         return null;
     }
 

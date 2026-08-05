@@ -101,3 +101,50 @@ public interface IOnDemandScanService
 {
     Task<ScanResult> ScanAsync(IProgress<ScanProgress>? progress = null, CancellationToken cancellationToken = default);
 }
+
+public interface IAiApplicationAdvisor
+{
+    Task<AiAdvisorResult> AnalyzeAsync(
+        IReadOnlyList<AiApplicationRequest> applications,
+        AiAdvisorSettings settings,
+        string? apiKey,
+        CancellationToken cancellationToken = default);
+
+    Task<AiConnectionTestResult> TestConnectionAsync(
+        AiAdvisorSettings settings,
+        string? apiKey,
+        CancellationToken cancellationToken = default);
+}
+
+public interface IAiInsightCacheRepository
+{
+    Task<AiInsightCacheEntry?> GetAsync(
+        string cacheKey,
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken = default);
+    Task UpsertAsync(AiInsightCacheEntry entry, CancellationToken cancellationToken = default);
+    Task DeleteExpiredAsync(DateTimeOffset nowUtc, CancellationToken cancellationToken = default);
+    Task ClearAsync(CancellationToken cancellationToken = default);
+}
+
+public interface IAiSecretStore
+{
+    Task<string?> GetApiKeyAsync(CancellationToken cancellationToken = default);
+    Task<bool> HasApiKeyAsync(CancellationToken cancellationToken = default);
+    Task SaveApiKeyAsync(string apiKey, CancellationToken cancellationToken = default);
+    Task DeleteApiKeyAsync(CancellationToken cancellationToken = default);
+}
+
+public interface IAiAnalysisCoordinator
+{
+    Task<IReadOnlyList<AiApplicationInsight>> LoadCachedAsync(
+        IReadOnlyList<ApplicationGroup> applications,
+        AiAdvisorSettings settings,
+        CancellationToken cancellationToken = default);
+
+    Task<AiAnalysisSummary> AnalyzeAsync(
+        IReadOnlyList<ApplicationGroup> applications,
+        AiAdvisorSettings settings,
+        IProgress<AiInsightUpdate>? progress = null,
+        CancellationToken cancellationToken = default);
+}

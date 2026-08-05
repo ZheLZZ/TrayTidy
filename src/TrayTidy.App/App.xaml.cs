@@ -1,10 +1,12 @@
 using System.IO;
+using System.Net.Http;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 using TrayTidy.App.Services;
 using TrayTidy.App.ViewModels;
 using TrayTidy.Core;
+using TrayTidy.Infrastructure.AI;
 using TrayTidy.Infrastructure.Windows;
 using TrayTidy.Persistence;
 using MessageBox = System.Windows.MessageBox;
@@ -19,6 +21,7 @@ public partial class App : System.Windows.Application
     private TrayIconService? _tray;
     private MainWindow? _window;
     private bool _isExiting;
+    private int _fatalErrorHandling;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -73,8 +76,9 @@ public partial class App : System.Windows.Application
         catch (Exception ex)
         {
             Log.Fatal(ex, "Application startup failed");
-            MessageBox.Show("后台整理启动失败。错误已写入本地日志。", "后台整理",
-                MessageBoxButton.OK, MessageBoxImage.None);
+            if (TryBeginFatalErrorHandling())
+                MessageBox.Show("后台整理启动失败。错误已写入本地日志。", "后台整理",
+                    MessageBoxButton.OK, MessageBoxImage.None);
             await ExitAsync();
         }
     }
@@ -90,7 +94,9 @@ public partial class App : System.Windows.Application
         services.AddSingleton<ICleanupHistoryRepository>(provider => provider.GetRequiredService<SqliteStore>());
         services.AddSingleton<IManualGroupRepository>(provider => provider.GetRequiredService<SqliteStore>());
         services.AddSingleton<ISettingsRepository>(provider => provider.GetRequiredService<SqliteStore>());
+        services.AddSingleton<IAiInsightCacheRepository>(provider => provider.GetRequiredService<SqliteStore>());
         services.AddSingleton(new RecommendationOptions());
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IApplicationGrouper, ApplicationGrouper>();
         services.AddSingleton<IRecommendationEngine, RecommendationEngine>();
         services.AddSingleton<IAnomalyDetector, AnomalyDetector>();
@@ -105,6 +111,20 @@ public partial class App : System.Windows.Application
         services.AddSingleton<ISingleInstanceService, SingleInstanceService>();
         services.AddSingleton<IApplicationIconProvider, ApplicationIconProvider>();
         services.AddSingleton<IOnDemandScanService, OnDemandScanService>();
+        services.AddSingleton<IAiSecretStore, WindowsCredentialManagerSecretStore>();
+        services.AddSingleton(new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        });
+        services.AddSingleton<EndpointValidator>();
+        services.AddSingleton<AiPayloadSanitizer>();
+        services.AddSingleton<AiResponseParser>();
+        services.AddSingleton<AiAdviceSafetyFilter>();
+        services.AddSingleton<IAiApplicationAdvisor, OpenAiCompatibleApplicationAdvisor>();
+        services.AddSingleton<IAiAnalysisCoordinator, AiAnalysisCoordinator>();
+        services.AddSingleton<IAiSettingsDialogService, AiSettingsDialogService>();
+        services.AddTransient<AiSettingsViewModel>();
+        services.AddTransient<AiSettingsWindow>();
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<MainWindow>();
         return services.BuildServiceProvider();
@@ -129,6 +149,8 @@ public partial class App : System.Windows.Application
         {
             Log.Fatal(args.Exception, "Unhandled dispatcher exception");
             args.Handled = true;
+            if (!TryBeginFatalErrorHandling()) return;
+
             MessageBox.Show("后台整理遇到界面错误，即将退出。错误已写入本地日志。", "后台整理",
                 MessageBoxButton.OK, MessageBoxImage.None);
             _ = ExitAsync();
@@ -141,6 +163,8 @@ public partial class App : System.Windows.Application
             args.SetObserved();
         };
     }
+
+    private bool TryBeginFatalErrorHandling() => Interlocked.Exchange(ref _fatalErrorHandling, 1) == 0;
 
     private void WindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {

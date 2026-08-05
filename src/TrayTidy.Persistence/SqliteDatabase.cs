@@ -4,7 +4,7 @@ namespace TrayTidy.Persistence;
 
 public sealed class SqliteDatabase
 {
-    private const int CurrentSchemaVersion = 1;
+    private const int CurrentSchemaVersion = 2;
     private readonly SemaphoreSlim _initializationGate = new(1, 1);
     private bool _initialized;
 
@@ -108,6 +108,15 @@ public sealed class SqliteDatabase
                 Json TEXT NOT NULL,
                 UpdatedAtUtc TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS AiInsightCache (
+                CacheKey TEXT NOT NULL PRIMARY KEY,
+                AppKey TEXT NOT NULL,
+                ProviderFingerprint TEXT NOT NULL,
+                InsightJson TEXT NOT NULL,
+                CreatedAtUtc TEXT NOT NULL,
+                ExpiresAtUtc TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS IX_AiInsightCache_ExpiresAtUtc ON AiInsightCache(ExpiresAtUtc);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 

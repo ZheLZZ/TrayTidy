@@ -126,12 +126,11 @@ public sealed class TerminationSafetyTests
     }
 
     [Fact]
-    public async Task Fresh_resource_activity_cancels_explicit_graceful_selection()
+    public async Task Resource_activity_does_not_cancel_explicit_graceful_selection()
     {
         var process = Snapshot(55000, DateTimeOffset.UtcNow.AddHours(-1));
         var grouper = new ApplicationGrouper();
-        var application = grouper.Group([process]).Single();
-        var sampled = application with
+        var application = grouper.Group([process]).Single() with
         {
             HasActiveChildProcess = true,
             AverageCpuPercent = 25,
@@ -139,12 +138,12 @@ public sealed class TerminationSafetyTests
             IsSamplingComplete = true
         };
         var service = new ApplicationTerminationService(
-            new FakeProvider([process]), grouper, new AllowAllGuard(),
-            new FakeActivitySampler([sampled]), new RecommendationOptions());
+            new FakeProvider([process]), grouper, new AllowAllGuard());
 
         var result = await service.TerminateAsync(application, TerminationMode.Graceful);
 
-        Assert.Equal(TerminationResultCode.StateChanged, result.Code);
+        Assert.Equal(TerminationResultCode.StillRunning, result.Code);
+        Assert.Contains("没有可用的顶层窗口", result.Message, StringComparison.Ordinal);
     }
 
     private static ApplicationTerminationService CreateService(IReadOnlyList<ProcessSnapshot> current,
@@ -169,12 +168,6 @@ public sealed class TerminationSafetyTests
 
     private sealed class FakeProvider(IReadOnlyList<ProcessSnapshot> snapshots) : IProcessSnapshotProvider
     { public Task<IReadOnlyList<ProcessSnapshot>> CaptureAsync(CancellationToken cancellationToken = default) => Task.FromResult(snapshots); }
-    private sealed class FakeActivitySampler(IReadOnlyList<ApplicationGroup> groups) : IProcessActivitySampler
-    {
-        public Task<IReadOnlyList<ApplicationGroup>> SampleAsync(IReadOnlyList<ApplicationGroup> initialGroups,
-            TimeSpan duration, IProgress<ScanProgress>? progress = null,
-            CancellationToken cancellationToken = default) => Task.FromResult(groups);
-    }
     private sealed class AllowAllGuard : ISystemProcessGuard { public string? GetProtectionReason(ProcessSnapshot process) => null; }
     private sealed class SnapshotProtectionGuard : ISystemProcessGuard
     {

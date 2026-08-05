@@ -9,6 +9,10 @@ namespace TrayTidy.App.ViewModels;
 public sealed class ApplicationItemViewModel : ObservableObject
 {
     private bool _isSelected;
+    private AiApplicationInsight? _aiInsight;
+    private bool _isAiAnalyzing;
+    private bool _isAiPanelOpen;
+    private string _aiErrorText = string.Empty;
     private readonly RecommendationOptions _options;
 
     public ApplicationItemViewModel(ApplicationGroup model, IApplicationIconProvider icons,
@@ -36,6 +40,38 @@ public sealed class ApplicationItemViewModel : ObservableObject
                                 _options.CpuActiveCoreFractionPercent / Math.Max(1, Environment.ProcessorCount)) ||
                             Model.IoBytesPerSecond >= _options.IoActiveBytesPerSecond;
     public bool CanSelect => !Model.IsProtected && Model.IsIdentityReliable;
+    public AiApplicationInsight? AiInsight
+    {
+        get => _aiInsight;
+        private set => SetProperty(ref _aiInsight, value);
+    }
+
+    public bool IsAiAnalyzing
+    {
+        get => _isAiAnalyzing;
+        private set
+        {
+            if (SetProperty(ref _isAiAnalyzing, value)) NotifyAiProperties();
+        }
+    }
+
+    public bool IsAiInsightVisible => _isAiPanelOpen &&
+        (IsAiAnalyzing || AiInsight is not null || _aiErrorText.Length > 0);
+    public string AiInsightText => IsAiAnalyzing && AiInsight is null
+        ? "正在生成应用用途说明……"
+        : _aiErrorText.Length > 0
+            ? _aiErrorText
+            : AiInsight is null
+                ? string.Empty
+                : $"{AiInsight.IdentifiedName}：{AiInsight.Description}";
+    public string AiAdviceText => AiInsight?.AdviceText ?? string.Empty;
+    public string AiConfidenceText => AiInsight?.Confidence switch
+    {
+        RecommendationConfidence.High => "较高置信度",
+        RecommendationConfidence.Medium => "中等置信度",
+        RecommendationConfidence.Low => "较低置信度",
+        _ => string.Empty
+    };
 
     public string StatusText
     {
@@ -104,6 +140,47 @@ public sealed class ApplicationItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CanSelect));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(StatusDetail));
+    }
+
+    public void ApplyAiInsight(AiApplicationInsight insight)
+    {
+        ArgumentNullException.ThrowIfNull(insight);
+        if (!insight.AppKey.Equals(AppKey, StringComparison.OrdinalIgnoreCase)) return;
+        _aiErrorText = string.Empty;
+        AiInsight = insight;
+        IsAiAnalyzing = false;
+        NotifyAiProperties();
+    }
+
+    public void ClearAiInsight(string? message = null)
+    {
+        AiInsight = null;
+        _aiErrorText = string.IsNullOrWhiteSpace(message) ? string.Empty : message.Trim();
+        IsAiAnalyzing = false;
+        NotifyAiProperties();
+    }
+
+    public void SetAiAnalyzing(bool value)
+    {
+        if (value) _aiErrorText = string.Empty;
+        IsAiAnalyzing = value;
+        NotifyAiProperties();
+    }
+
+    public void SetAiPanelOpen(bool value)
+    {
+        if (_isAiPanelOpen == value) return;
+        _isAiPanelOpen = value;
+        OnPropertyChanged(nameof(IsAiInsightVisible));
+    }
+
+    private void NotifyAiProperties()
+    {
+        OnPropertyChanged(nameof(AiInsight));
+        OnPropertyChanged(nameof(IsAiInsightVisible));
+        OnPropertyChanged(nameof(AiInsightText));
+        OnPropertyChanged(nameof(AiAdviceText));
+        OnPropertyChanged(nameof(AiConfidenceText));
     }
 
     private static ImageSource? LoadIcon(byte[]? bytes)

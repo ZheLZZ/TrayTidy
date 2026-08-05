@@ -5,7 +5,7 @@ using TrayTidy.Core;
 namespace TrayTidy.Persistence;
 
 public sealed class SqliteStore : IAppRuleRepository, IAppDecisionHistoryRepository, ICleanupHistoryRepository,
-    IManualGroupRepository, ISettingsRepository
+    IManualGroupRepository, ISettingsRepository, IAiInsightCacheRepository
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly SqliteDatabase _database;
@@ -202,7 +202,11 @@ public sealed class SqliteStore : IAppRuleRepository, IAppDecisionHistoryReposit
         await using var command = connection.CreateCommand(); command.CommandText = "SELECT Json FROM Settings WHERE Id=1;";
         var json = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
         if (string.IsNullOrWhiteSpace(json)) return AppSettings.Default;
-        try { return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? AppSettings.Default; }
+        try
+        {
+            var settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? AppSettings.Default;
+            return settings with { AiAdvisor = settings.AiAdvisor?.Normalize() ?? AiAdvisorSettings.Default };
+        }
         catch (JsonException) { return AppSettings.Default; }
     }
 
@@ -212,7 +216,74 @@ public sealed class SqliteStore : IAppRuleRepository, IAppDecisionHistoryReposit
             INSERT INTO Settings(Id,Json,UpdatedAtUtc) VALUES(1,$json,$at)
             ON CONFLICT(Id) DO UPDATE SET Json=excluded.Json, UpdatedAtUtc=excluded.UpdatedAtUtc;
             """;
-        Add(command, "$json", JsonSerializer.Serialize(settings, JsonOptions)); Add(command, "$at", DateTimeOffset.UtcNow.ToString("O"));
+        var normalized = settings with { AiAdvisor = settings.AiAdvisor?.Normalize() ?? AiAdvisorSettings.Default };
+        Add(command, "$json", JsonSerializer.Serialize(normalized, JsonOptions)); Add(command, "$at", DateTimeOffset.UtcNow.ToString("O"));
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+
+    public async Task<AiInsightCacheEntry?> GetAsync(
+        string cacheKey,
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken = default)
+    {
+        await _database.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = _database.CreateConnection();
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT AppKey,ProviderFingerprint,InsightJson,CreatedAtUtc,ExpiresAtUtc FROM AiInsightCache WHERE CacheKey=$key;";
+        command.Parameters.AddWithValue("$key", cacheKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
+        var expiresAt = Parse(reader.GetString(4));
+        if (expiresAt <= nowUtc) return null;
+        try
+        {
+            var insight = JsonSerializer.Deserialize<AiApplicationInsight>(reader.GetString(2), JsonOptions);
+            if (!IsValidCachedInsight(insight)) return null;
+            return new AiInsightCacheEntry(cacheKey, reader.GetString(0), reader.GetString(1), insight!,
+                Parse(reader.GetString(3)), expiresAt);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public Task UpsertAsync(AiInsightCacheEntry entry, CancellationToken cancellationToken = default) =>
+        WriteAsync(async connection =>
+        {
+            if (!IsValidCachedInsight(entry.Insight))
+                throw new ArgumentException("AI insight failed local validation.", nameof(entry));
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO AiInsightCache(CacheKey,AppKey,ProviderFingerprint,InsightJson,CreatedAtUtc,ExpiresAtUtc)
+                VALUES($key,$appKey,$provider,$json,$created,$expires)
+                ON CONFLICT(CacheKey) DO UPDATE SET AppKey=excluded.AppKey,
+                  ProviderFingerprint=excluded.ProviderFingerprint, InsightJson=excluded.InsightJson,
+                  CreatedAtUtc=excluded.CreatedAtUtc, ExpiresAtUtc=excluded.ExpiresAtUtc;
+                """;
+            Add(command, "$key", entry.CacheKey);
+            Add(command, "$appKey", entry.AppKey);
+            Add(command, "$provider", entry.ProviderFingerprint);
+            Add(command, "$json", JsonSerializer.Serialize(entry.Insight, JsonOptions));
+            Add(command, "$created", entry.CreatedAtUtc.ToString("O"));
+            Add(command, "$expires", entry.ExpiresAtUtc.ToString("O"));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    public Task DeleteExpiredAsync(DateTimeOffset nowUtc, CancellationToken cancellationToken = default) =>
+        WriteAsync(async connection =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM AiInsightCache WHERE ExpiresAtUtc <= $now;";
+            command.Parameters.AddWithValue("$now", nowUtc.ToString("O"));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    public Task ClearAsync(CancellationToken cancellationToken = default) => WriteAsync(async connection =>
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM AiInsightCache;";
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
 
@@ -242,6 +313,14 @@ public sealed class SqliteStore : IAppRuleRepository, IAppDecisionHistoryReposit
     };
 
     private static void Add(SqliteCommand command, string name, object? value) => command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+    private static bool IsValidCachedInsight(AiApplicationInsight? insight) => insight is not null &&
+        !string.IsNullOrWhiteSpace(insight.AppKey) && insight.AppKey.Length <= 1024 &&
+        !string.IsNullOrWhiteSpace(insight.IdentifiedName) && insight.IdentifiedName.Length <= 120 &&
+        !string.IsNullOrWhiteSpace(insight.Description) && insight.Description.Length <= 360 &&
+        !string.IsNullOrWhiteSpace(insight.AdviceText) && insight.AdviceText.Length <= 280 &&
+        Enum.IsDefined(insight.Advice) && Enum.IsDefined(insight.Confidence) &&
+        insight.Cautions.Count <= 2 && insight.Cautions.All(value => value.Length <= 160) &&
+        !string.IsNullOrWhiteSpace(insight.ProviderFingerprint) && insight.ProviderFingerprint.Length <= 128;
     private static string? Format(DateTimeOffset? value) => value?.ToString("O");
     private static DateTimeOffset Parse(string value) => DateTimeOffset.Parse(value, null, System.Globalization.DateTimeStyles.RoundtripKind);
     private static DateTimeOffset? ParseNullable(SqliteDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : Parse(reader.GetString(ordinal));

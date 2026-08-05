@@ -1,0 +1,69 @@
+<Window x:Class="TrayTidy.App.AiSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AI 应用说明设置" Width="620" Height="720" MinWidth="560" MinHeight="620"
+        WindowStartupLocation="CenterOwner" Background="#F6F8FB" Foreground="#182230"
+        FontFamily="Segoe UI Variable Text,Segoe UI" ShowInTaskbar="False">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="22">
+            <TextBlock Text="AI 应用说明" FontSize="22" FontWeight="SemiBold" />
+            <TextBlock Margin="0,5,0,16" TextWrapping="Wrap" Foreground="#667085"
+                       Text="模型只提供用途说明和文字建议，不会改变勾选、评分、保护规则或关闭行为。" />
+
+            <CheckBox Content="启用 AI 应用说明" IsChecked="{Binding Enabled}" Margin="0,2" />
+            <CheckBox Content="扫描后自动生成说明（默认关闭）" IsChecked="{Binding AutoAnalyzeAfterScan}" Margin="0,5,0,12" />
+
+            <TextBlock Text="Chat Completions 完整接口地址" FontWeight="SemiBold" />
+            <TextBox Text="{Binding EndpointUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,5,0,2" Padding="8,6" />
+            <TextBlock Text="示例：https://api.openai.com/v1/chat/completions（程序不会自动补 /v1 或 /chat/completions）"
+                       Foreground="#667085" FontSize="11" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding EndpointStatusText}" Foreground="#667085" FontSize="11" TextWrapping="Wrap" />
+
+            <TextBlock Text="Model" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <TextBox Text="{Binding Model, UpdateSourceTrigger=PropertyChanged}" Margin="0,5,0,0" Padding="8,6" />
+
+            <TextBlock Text="整批请求超时（秒）" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <ComboBox ItemsSource="{Binding RequestTimeoutOptions}"
+                      SelectedItem="{Binding RequestTimeoutSeconds}"
+                      Margin="0,5,0,0" Padding="6,4" />
+            <TextBlock Margin="0,4,0,0" Foreground="#667085" FontSize="10.5" TextWrapping="Wrap"
+                       Text="本次所有未命中缓存的应用会一次提交，模型完整返回后再按应用分发；推荐 180 秒。" />
+
+            <TextBlock Text="API Key" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <PasswordBox x:Name="ApiKeyBox" PasswordChanged="ApiKeyBox_PasswordChanged"
+                         Margin="0,5,0,2" Padding="8,6" />
+            <TextBlock Text="{Binding CredentialStatusText}" Foreground="#667085" FontSize="11" />
+
+            <CheckBox Margin="0,13,0,5" IsChecked="{Binding AllowRemoteEndpoint}"
+                      Content="我确认允许 TrayTidy 访问上述远程 HTTPS 模型接口" />
+
+            <Border Margin="0,13,0,0" Padding="13" Background="#EEF2FF" CornerRadius="8" BorderBrush="#D9E1FF" BorderThickness="1">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,10,0">
+                        <TextBlock Text="会发送" FontWeight="SemiBold" Foreground="#4154A7" />
+                        <TextBlock Margin="0,5,0,0" TextWrapping="Wrap" FontSize="11.5"
+                                   Text="应用显示名、exe 文件名、产品和厂商描述、进程名列表与数量、内存/CPU/I/O 档位、窗口和活动状态、本地推荐等级、历史关闭/保留次数汇总" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                        <TextBlock Text="不会发送" FontWeight="SemiBold" Foreground="#4154A7" />
+                        <TextBlock Margin="0,5,0,0" TextWrapping="Wrap" FontSize="11.5"
+                                   Text="完整路径、PID、用户名、窗口标题、命令行、文件内容、聊天/文档/浏览器页面、API Key、原始日志" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <TextBlock Text="{Binding StatusText}" Margin="0,13,0,0" Foreground="#38578A" TextWrapping="Wrap" />
+            <TextBlock Margin="0,4,0,0" Foreground="#667085" FontSize="10.5" TextWrapping="Wrap"
+                       Text="“测试连接”会发送一条匿名示例请求并校验正式响应结构，但不会自动保存；测试通过后请点击“保存并应用”。" />
+            <WrapPanel Margin="0,14,0,0">
+                <Button Content="测试连接" Command="{Binding TestConnectionCommand}" Padding="12,6" Margin="0,0,6,6" />
+                <Button Content="取消测试" Command="{Binding CancelTestCommand}" Padding="12,6" Margin="0,0,6,6" />
+                <Button Content="保存并应用" Command="{Binding SaveCommand}" Padding="18,6" Margin="0,0,6,6" />
+                <Button Content="删除已保存凭据" Command="{Binding DeleteCredentialCommand}" Padding="12,6" Margin="0,0,6,6" />
+                <Button Content="清除 AI 缓存" Command="{Binding ClearCacheCommand}" Padding="12,6" Margin="0,0,6,6" />
+                <Button Content="关闭" Click="Close_Click" Padding="18,6" Margin="0,0,6,6" />
+            </WrapPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Window>

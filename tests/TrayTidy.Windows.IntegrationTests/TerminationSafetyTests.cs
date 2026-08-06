@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using TrayTidy.Core;
 using TrayTidy.Infrastructure.Windows;
 
@@ -144,6 +145,29 @@ public sealed class TerminationSafetyTests
 
         Assert.Equal(TerminationResultCode.StillRunning, result.Code);
         Assert.Contains("没有可用的顶层窗口", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Aggregate_access_denied_is_mapped_to_the_elevation_result()
+    {
+        var exception = new AggregateException("Not all processes in process tree could be terminated.",
+            new Win32Exception(5, "Access is denied."));
+
+        var result = ApplicationTerminationService.MapForceException(exception);
+
+        Assert.Equal(TerminationResultCode.AccessDenied, result.Code);
+        Assert.Contains("权限不足", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Aggregate_non_permission_failure_is_reported_without_throwing()
+    {
+        var exception = new AggregateException(new Win32Exception(87, "The parameter is incorrect."));
+
+        var result = ApplicationTerminationService.MapForceException(exception);
+
+        Assert.Equal(TerminationResultCode.Failed, result.Code);
+        Assert.Contains(nameof(AggregateException), result.Message, StringComparison.Ordinal);
     }
 
     private static ApplicationTerminationService CreateService(IReadOnlyList<ProcessSnapshot> current,

@@ -131,15 +131,31 @@ public sealed class ApplicationTerminationService : IApplicationTerminationServi
             {
                 continue;
             }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == 5)
+            catch (Exception ex) when (ex is Win32Exception or UnauthorizedAccessException or
+                                       AggregateException or NotSupportedException or TimeoutException)
             {
-                return new TerminationResult(TerminationResultCode.AccessDenied, "当前权限不足，无法终止该进程。 ");
-            }
-            catch (Exception ex) when (ex is Win32Exception or NotSupportedException or TimeoutException)
-            {
-                return new TerminationResult(TerminationResultCode.Failed, $"强制终止失败：{ex.GetType().Name}");
+                return MapForceException(ex);
             }
         }
         return new TerminationResult(TerminationResultCode.Success, "已强制终止进程树。 ");
+    }
+
+    internal static TerminationResult MapForceException(Exception exception)
+    {
+        if (ContainsAccessDenied(exception))
+            return new TerminationResult(TerminationResultCode.AccessDenied,
+                "当前权限不足，无法终止该进程。 ");
+
+        return new TerminationResult(TerminationResultCode.Failed,
+            $"强制终止失败：{exception.GetType().Name}");
+    }
+
+    private static bool ContainsAccessDenied(Exception exception)
+    {
+        if (exception is UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 })
+            return true;
+
+        return exception is AggregateException aggregate &&
+               aggregate.Flatten().InnerExceptions.Any(ContainsAccessDenied);
     }
 }

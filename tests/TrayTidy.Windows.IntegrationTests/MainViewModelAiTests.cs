@@ -156,12 +156,30 @@ public sealed class MainViewModelAiTests
     public void Auto_analysis_is_disabled_by_default() =>
         Assert.False(AiAdvisorSettings.Default.AutoAnalyzeAfterScan);
 
+    [Fact]
+    public async Task Unexpected_termination_exception_is_reported_without_escaping_the_command()
+    {
+        await using var viewModel = CreateViewModel(
+            new FakeAiCoordinator(), new FakeDialog(), AppSettings.Default,
+            new ThrowingTermination());
+        await viewModel.InitializeAsync(startScan: true);
+        var item = Assert.Single(viewModel.Applications);
+
+        await viewModel.CloseApplicationCommand.ExecuteAsync(item);
+
+        Assert.True(viewModel.IsOperationVisible);
+        Assert.False(viewModel.IsOperationBusy);
+        Assert.False(viewModel.CanForceRemaining);
+        Assert.Contains("意外错误", viewModel.OperationMessage, StringComparison.Ordinal);
+    }
+
     private static MainViewModel CreateViewModel(
         FakeAiCoordinator coordinator,
         FakeDialog dialog,
-        AppSettings settings) => new(
+        AppSettings settings,
+        IApplicationTerminationService? termination = null) => new(
         new FakeScanner(),
-        new FakeTermination(),
+        termination ?? new FakeTermination(),
         new FakeElevatedTermination(),
         new FakeActivation(),
         new FakeRules(),
@@ -326,6 +344,14 @@ public sealed class MainViewModelAiTests
     {
         public Task<TerminationResult> TerminateAsync(ApplicationGroup application, TerminationMode mode, CancellationToken cancellationToken = default) =>
             Task.FromResult(new TerminationResult(TerminationResultCode.Success, "ok"));
+    }
+
+    private sealed class ThrowingTermination : IApplicationTerminationService
+    {
+        public Task<TerminationResult> TerminateAsync(ApplicationGroup application, TerminationMode mode,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<TerminationResult>(new AggregateException(
+                new System.ComponentModel.Win32Exception(5, "Access is denied.")));
     }
 
     private sealed class FakeElevatedTermination : IElevatedTerminationService

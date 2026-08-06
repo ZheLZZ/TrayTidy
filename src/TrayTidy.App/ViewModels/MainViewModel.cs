@@ -598,11 +598,22 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         ApplicationGroup model, string displayName, TerminationMode mode, string sessionId)
     {
         var started = DateTimeOffset.UtcNow;
-        var result = await _termination.TerminateAsync(model, mode);
-        if (mode == TerminationMode.ForceTree && result.Code == TerminationResultCode.AccessDenied)
+        TerminationResult result;
+        try
         {
-            OperationMessage = $"{displayName} 需要管理员权限，正在等待 Windows 确认……";
-            result = await _elevatedTermination.TerminateAsAdministratorAsync(model);
+            result = await _termination.TerminateAsync(model, mode);
+            if (mode == TerminationMode.ForceTree && result.Code == TerminationResultCode.AccessDenied)
+            {
+                OperationMessage = $"{displayName} 需要管理员权限，正在等待 Windows 确认……";
+                result = await _elevatedTermination.TerminateAsAdministratorAsync(model);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Application termination failed unexpectedly; appKey={AppKey}; mode={Mode}",
+                model.AppKey, mode);
+            result = new TerminationResult(TerminationResultCode.Failed,
+                "终止操作遇到意外错误，未确认进程已终止。请查看本地日志。");
         }
         await _cleanup.AddAsync(new CleanupHistoryEntry(0, sessionId, started, DateTimeOffset.UtcNow,
             model.AppKey, displayName,
